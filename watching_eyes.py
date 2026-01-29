@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Camera-driven eyes: detects a face and moves two eyes toward it.
+
+Usage: python watching_eyes.py
+
+Requires: opencv-python, numpy
+"""
+import threading
+import time
+import sys
+
+try:
+    import cv2
+    import numpy as np
+    import tkinter as tk
+except Exception as e:
+    print("Missing dependency:", e)
+    print("Install with: pip install -r requirements.txt")
+    sys.exit(1)
+
+
+class EyeApp:
+    def __init__(self, cam_index=0, width=800, height=360):
+        self.width = width
+        self.height = height
+        self.root = tk.Tk()
+        self.root.title("Watching Eyes")
+        self.canvas = tk.Canvas(self.root, width=self.width, height=self.height, bg="#333")
+        self.canvas.pack()
+
+        # Eye geometry
+        self.eye_radius = 80
+        self.pupil_radius = 28
+        self.eye_y = self.height // 2
+        gap = 160
+        self.left_eye_x = self.width // 2 - gap
+        self.right_eye_x = self.width // 2 + gap
+        self.max_offset_x = 30
+        self.max_offset_y = 18
+
+        # Pupil state
+        self.left_offset = np.array([0.0, 0.0])
+        self.right_offset = np.array([0.0, 0.0])
+        self.target_offset = np.array([0.0, 0.0])
+
+        # Canvas items
+        self.left_eye_ball = None
+        self.left_pupil = None
+        self.right_eye_ball = None
+        self.right_pupil = None
+
+        # Camera and detection
+        self.cap = cv2.VideoCapture(cam_index)
+        if not self.cap.isOpened():
+            print("Unable to open camera. Exiting.")
+            sys.exit(1)
+
+        self.face_cascade = cv2.CascadeClassifier(
+            cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        )
+
+        self.running = True
+        self._lock = threading.Lock()
+
+        # Start camera thread
+        self.cam_thread = threading.Thread(target=self._camera_loop, daemon=True)
+        self.cam_thread.start()
+
+        # Draw initial
+        self._draw_static()
+
+        # Start UI update loop
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._update_loop()
+
+    def _draw_static(self):
+        # Eyes (white balls)
+        lx1 = self.left_eye_x - self.eye_radius
+        ly1 = self.eye_y - self.eye_radius
+        lx2 = self.left_eye_x + self.eye_radius
+        ly2 = self.eye_y + self.eye_radius
+        rx1 = self.right_eye_x - self.eye_radius
+        ry1 = self.eye_y - self.eye_radius
+        rx2 = self.right_eye_x + self.eye_radius
+        ry2 = self.eye_y + self.eye_radius
+
+        self.left_eye_ball = self.canvas.create_oval(lx1, ly1, lx2, ly2, fill="#fff", outline="#ccc")
+        self.right_eye_ball = self.canvas.create_oval(rx1, ry1, rx2, ry2, fill="#fff", outline="#ccc")
+
+        # Pupils (start centered)
+        self.left_pupil = self.canvas.create_oval(0, 0, 0, 0, fill="#111")
+        self.right_pupil = self.canvas.create_oval(0, 0, 0, 0, fill="#111")
+
+    def _camera_loop(self):
+        # Continuously capture frames and detect face position
+        while self.running:
+            ret, frame = self.cap.read()
+            if not ret:
+                time.sleep(0.05)
+                continue
+
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            # detectMultiScale parameters tuned for speed
+            faces = self.face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(60, 60))
+
+            with self._lock:
+                if len(faces) == 0:
+                    # No face: neutral
+                    self.target_offset = np.array([0.0, 0.0])
+                else:
+                    # Pick largest face
+                    faces = sorted(faces, key=lambda f: f[2] * f[3], reverse=True)
+                    x, y, w, h = faces[0]
+                    cx = x + w / 2.0
+                    cy = y + h / 2.0
+                    fh, fw = gray.shape
+                    norm_x = (cx - fw / 2.0) / (fw / 2.0)
+                    norm_y = (cy - fh / 2.0) / (fh / 2.0)
+                    norm_x = float(max(-1.0, min(1.0, norm_x)))
+                    norm_y = float(max(-1.0, min(1.0, norm_y)))
+                    # Invert horizontal axis so eyes follow the face direction
+                    # (camera coordinate vs canvas coordinate can be mirrored)
+                    self.target_offset = np.array([-norm_x, norm_y])
+
+            # limit update rate for detection
+            time.sleep(0.02)
+
+    def _update_loop(self):
+        # Smoothly move pupils toward target
+        with self._lock:
+            tgt = self.target_offset.copy()
+
+        # Map normalized target to pixel offsets
+        target_px = np.array([tgt[0] * self.max_offset_x, tgt[1] * self.max_offset_y])
+
+        # Smooth interpolation
+        lerp = 0.2
+        self.left_offset = (1 - lerp) * self.left_offset + lerp * target_px
+        self.right_offset = (1 - lerp) * self.right_offset + lerp * target_px
+
+        # Update pupil positions
+        self._draw_pupils()
+
+        if self.running:
+            self.root.after(30, self._update_loop)
+
+    def _draw_pupils(self):
+        lx = int(self.left_eye_x + self.left_offset[0])
+        ly = int(self.eye_y + self.left_offset[1])
+        rx = int(self.right_eye_x + self.right_offset[0])
+        ry = int(self.eye_y + self.right_offset[1])
+
+        l1 = lx - self.pupil_radius
+        t1 = ly - self.pupil_radius
+        l2 = lx + self.pupil_radius
+        t2 = ly + self.pupil_radius
+        r1 = rx - self.pupil_radius
+        b1 = ry - self.pupil_radius
+        r2 = rx + self.pupil_radius
+        b2 = ry + self.pupil_radius
+
+        self.canvas.coords(self.left_pupil, l1, t1, l2, t2)
+        self.canvas.coords(self.right_pupil, r1, b1, r2, b2)
+
+    def _on_close(self):
+        self.running = False
+        try:
+            time.sleep(0.05)
+            self.cap.release()
+        except Exception:
+            pass
+        self.root.destroy()
+
+
+def main():
+    app = EyeApp()
+    app.root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+venv/
+env/
+.venv/
+
+# macOS
+.DS_Store
+
+# PyInstaller
+#  Usually these files are written by a python script from a template
+dist/
+build/
+*.egg-info/
+
+# pip
+pip-wheel-metadata/
+
+# Coverage
+.coverage
+.coverage.*
+.cache
+.pytest_cache/
+
+# IDEs and editors
+.vscode/
+.idea/
+
+# Environment files
+.env
+.env.*
+
+# SQLite db
+*.sqlite3
+
+# logs
+*.log
