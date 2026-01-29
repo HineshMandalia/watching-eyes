@@ -74,7 +74,7 @@ class EyeApp:
 
         if not (os.path.exists(proto_path) and os.path.exists(model_path)):
             protourl = "https://raw.githubusercontent.com/opencv/opencv/master/samples/dnn/face_detector/deploy.prototxt"
-            modelurl = "https://raw.githubusercontent.com/opencv/opencv_3rdparty/master/res10_300x300_ssd_iter_140000.caffemodel"
+            modelurl = "https://huggingface.co/spaces/liangtian/birthdayCrown/resolve/3db8f1c391e44bd9075b1c2854634f76c2ff46d0/res10_300x300_ssd_iter_140000.caffemodel"
             # Attempt download; if either fails we'll fall back to Haar
             _maybe_download(protourl, proto_path)
             _maybe_download(modelurl, model_path)
@@ -159,7 +159,35 @@ class EyeApp:
                         faces.append((x, y, w, h))
             else:
                 gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                faces = self.face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(60, 60))
+                # Run detection on multiple rotated versions to handle head tilt
+                faces = []
+                angles = [0, -15, 15, -30, 30]
+                h, w = gray.shape[:2]
+                center = (w // 2, h // 2)
+                for ang in angles:
+                    if ang == 0:
+                        img = gray
+                        M = None
+                    else:
+                        M = cv2.getRotationMatrix2D(center, ang, 1.0)
+                        img = cv2.warpAffine(gray, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+                    dets = self.face_cascade.detectMultiScale(img, scaleFactor=1.1, minNeighbors=5, minSize=(60, 60))
+                    for (x, y, fw_box, fh_box) in dets:
+                        if M is not None:
+                            # map box corners back to original coordinates using inverse affine
+                            pts = np.array([[x, y, 1], [x + fw_box, y, 1], [x, y + fh_box, 1], [x + fw_box, y + fh_box, 1]])
+                            invM = cv2.invertAffineTransform(M)
+                            pts2 = (invM @ pts.T).T
+                            xs = pts2[:, 0]
+                            ys = pts2[:, 1]
+                            rx = int(max(0, xs.min()))
+                            ry = int(max(0, ys.min()))
+                            rw = int(min(w - 1, xs.max()) - rx)
+                            rh = int(min(h - 1, ys.max()) - ry)
+                        else:
+                            rx, ry, rw, rh = x, y, fw_box, fh_box
+                        faces.append((rx, ry, rw, rh))
 
             with self._lock:
                 if len(faces) == 0:
