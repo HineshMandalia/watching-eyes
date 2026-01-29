@@ -8,6 +8,8 @@ Requires: opencv-python, numpy
 import threading
 import time
 import sys
+import os
+import urllib.request
 
 try:
     import cv2
@@ -55,9 +57,41 @@ class EyeApp:
             print("Unable to open camera. Exiting.")
             sys.exit(1)
 
-        self.face_cascade = cv2.CascadeClassifier(
-            cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-        )
+        # Try to use OpenCV DNN face detector (more robust to tilt). If the
+        # Caffe model files are missing, download them automatically.
+        self.use_dnn = False
+        base_dir = os.path.dirname(__file__)
+        proto_path = os.path.join(base_dir, "deploy.prototxt")
+        model_path = os.path.join(base_dir, "res10_300x300_ssd_iter_140000.caffemodel")
+
+        def _maybe_download(url, target):
+            try:
+                print(f"Downloading {os.path.basename(target)}...")
+                urllib.request.urlretrieve(url, target)
+                return True
+            except Exception as _:
+                return False
+
+        if not (os.path.exists(proto_path) and os.path.exists(model_path)):
+            protourl = "https://raw.githubusercontent.com/opencv/opencv/master/samples/dnn/face_detector/deploy.prototxt"
+            modelurl = "https://raw.githubusercontent.com/opencv/opencv_3rdparty/master/res10_300x300_ssd_iter_140000.caffemodel"
+            # Attempt download; if either fails we'll fall back to Haar
+            _maybe_download(protourl, proto_path)
+            _maybe_download(modelurl, model_path)
+
+        try:
+            if os.path.exists(proto_path) and os.path.exists(model_path):
+                self.net = cv2.dnn.readNetFromCaffe(proto_path, model_path)
+                self.use_dnn = True
+                print("Using DNN face detector")
+        except Exception:
+            self.use_dnn = False
+
+        # Haar cascade fallback
+        if not self.use_dnn:
+            self.face_cascade = cv2.CascadeClassifier(
+                cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+            )
 
         self.running = True
         self._lock = threading.Lock()
@@ -104,10 +138,28 @@ class EyeApp:
             if not ret:
                 time.sleep(0.05)
                 continue
+            fh, fw = frame.shape[:2]
+            faces = []
 
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            # detectMultiScale parameters tuned for speed
-            faces = self.face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(60, 60))
+            if self.use_dnn:
+                # DNN detector expects 300x300 input
+                blob = cv2.dnn.blobFromImage(cv2.resize(frame, (300, 300)), 1.0,
+                                             (300, 300), (104.0, 177.0, 123.0))
+                self.net.setInput(blob)
+                detections = self.net.forward()
+                for i in range(detections.shape[2]):
+                    conf = float(detections[0, 0, i, 2])
+                    if conf > 0.5:
+                        box = detections[0, 0, i, 3:7] * np.array([fw, fh, fw, fh])
+                        (x1, y1, x2, y2) = box.astype("int")
+                        x = max(0, x1)
+                        y = max(0, y1)
+                        w = min(fw - x, x2 - x1)
+                        h = min(fh - y, y2 - y1)
+                        faces.append((x, y, w, h))
+            else:
+                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                faces = self.face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(60, 60))
 
             with self._lock:
                 if len(faces) == 0:
@@ -121,13 +173,11 @@ class EyeApp:
                     x, y, w, h = faces[0]
                     cx = x + w / 2.0
                     cy = y + h / 2.0
-                    fh, fw = gray.shape
                     norm_x = (cx - fw / 2.0) / (fw / 2.0)
                     norm_y = (cy - fh / 2.0) / (fh / 2.0)
                     norm_x = float(max(-1.0, min(1.0, norm_x)))
                     norm_y = float(max(-1.0, min(1.0, norm_y)))
                     # Invert horizontal axis so eyes follow the face direction
-                    # (camera coordinate vs canvas coordinate can be mirrored)
                     self.target_offset = np.array([-norm_x, norm_y])
                     self.face_detected = True
                     self.target_mouth_curvature = 1.0
