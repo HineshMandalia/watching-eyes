@@ -91,6 +91,12 @@ class EyeApp:
         self.left_pupil = self.canvas.create_oval(0, 0, 0, 0, fill="#111")
         self.right_pupil = self.canvas.create_oval(0, 0, 0, 0, fill="#111")
 
+        # Mouth state
+        self.mouth_curvature = 0.0  # 0 = relaxed(flat), 1 = full smile
+        self.target_mouth_curvature = 0.0
+        self.mouth_item = self.canvas.create_line(0, 0, 0, 0, fill="#e44", width=6, smooth=True, capstyle=tk.ROUND)
+        self.face_detected = False
+
     def _camera_loop(self):
         # Continuously capture frames and detect face position
         while self.running:
@@ -107,6 +113,8 @@ class EyeApp:
                 if len(faces) == 0:
                     # No face: neutral
                     self.target_offset = np.array([0.0, 0.0])
+                    self.face_detected = False
+                    self.target_mouth_curvature = 0.0
                 else:
                     # Pick largest face
                     faces = sorted(faces, key=lambda f: f[2] * f[3], reverse=True)
@@ -121,6 +129,8 @@ class EyeApp:
                     # Invert horizontal axis so eyes follow the face direction
                     # (camera coordinate vs canvas coordinate can be mirrored)
                     self.target_offset = np.array([-norm_x, norm_y])
+                    self.face_detected = True
+                    self.target_mouth_curvature = 1.0
 
             # limit update rate for detection
             time.sleep(0.02)
@@ -129,6 +139,7 @@ class EyeApp:
         # Smoothly move pupils toward target
         with self._lock:
             tgt = self.target_offset.copy()
+            tgt_mouth = self.target_mouth_curvature
 
         # Map normalized target to pixel offsets
         target_px = np.array([tgt[0] * self.max_offset_x, tgt[1] * self.max_offset_y])
@@ -138,8 +149,14 @@ class EyeApp:
         self.left_offset = (1 - lerp) * self.left_offset + lerp * target_px
         self.right_offset = (1 - lerp) * self.right_offset + lerp * target_px
 
+        # Smooth mouth curvature interpolation
+        mouth_lerp = 0.12
+        self.mouth_curvature = (1 - mouth_lerp) * self.mouth_curvature + mouth_lerp * tgt_mouth
+
         # Update pupil positions
         self._draw_pupils()
+        # Update mouth
+        self._draw_mouth()
 
         if self.running:
             self.root.after(30, self._update_loop)
@@ -161,6 +178,32 @@ class EyeApp:
 
         self.canvas.coords(self.left_pupil, l1, t1, l2, t2)
         self.canvas.coords(self.right_pupil, r1, b1, r2, b2)
+
+    def _draw_mouth(self):
+        # Mouth positioned below the eyes
+        mx = self.width // 2
+        # Lower the mouth further for a more natural face layout
+        my = int(self.height * 0.90)
+        mw = 260
+        # curvature controls how deep the smile is (pixels)
+        max_depth = 40
+        depth = int(self.mouth_curvature * max_depth)
+
+        # Create smooth curve using 4 points; smooth=True will interpolate
+        x0 = mx - mw // 2
+        x1 = mx - mw // 6
+        x2 = mx + mw // 6
+        x3 = mx + mw // 2
+
+        # For relaxed (curvature=0) all y coordinates are at my (flat)
+        # For smile we lift the two end points upward by 'depth'
+        y0 = my - depth
+        y1 = my
+        y2 = my
+        y3 = my - depth
+
+        points = [x0, y0, x1, y1, x2, y2, x3, y3]
+        self.canvas.coords(self.mouth_item, *points)
 
     def _on_close(self):
         self.running = False
